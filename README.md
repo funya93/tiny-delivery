@@ -1,4 +1,5 @@
-# tiny-delivery
+# little-delivery
+![Little Delivery](preview.png)
 # 🚚 Little Delivery
 
 A tiny route puzzle game about getting delivery vans to their homes.

@@ -802,43 +802,7 @@ function drawRiver() {
   ctx.restore();
 }
 
-function drawBridge() {
-  ctx.save();
 
-  ctx.fillStyle = "rgba(60,75,58,.25)";
-  ctx.beginPath();
-  ctx.ellipse(450, 535, 52, 17, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  polygon(
-    [[397,492],[410,488],[410,517],[397,520]],
-    "#9b8a6c", "#725c43", 2
-  );
-
-  polygon(
-    [[490,488],[503,492],[503,520],[490,517]],
-    "#9b8a6c", "#725c43", 2
-  );
-
-  polygon(
-    [[393,495],[450,475],[507,495],[450,518]],
-    "#a77b52", "#70523d", 3
-  );
-
-  for (let i = 0; i < 7; i++) {
-    const x = 400 + i * 8;
-    line([[x,494-i*2.8],[x+50,512-i*2.8]], "#e0bd8d", 2);
-  }
-
-  line([[393,491],[450,470],[507,491]], "#76583f", 4);
-  line([[393,486],[450,465],[507,486]], "#c19a6c", 3);
-
-  [[395,486],[420,477],[450,465],[480,477],[505,486]].forEach(([x,y]) => {
-    line([[x,y],[x,y+12]], "#76583f", 3);
-  });
-
-  ctx.restore();
-}
 
 // =====================================
 // КОМПОЗИЦИЯ ГОРОДА
@@ -870,8 +834,9 @@ function drawScenery() {
   drawBench(175, 285, -0.18);
   drawBench(725, 285, 0.18);
 
+  // Фонари вынесены из зоны деревьев
   drawLamp(285, 115);
-  drawLamp(615, 440);
+  drawLamp(545, 425);
 
   drawBush(125, 180, 0.6, true);
   drawBush(775, 180, 0.6, true);
@@ -1094,7 +1059,6 @@ function drawTown() {
 
   drawGround();
   drawRiver();
-  drawBridge();
   drawScenery();
   drawRoads();
 
@@ -1230,7 +1194,11 @@ function finishGame(won) {
   finished = true;
   cancelAnimationFrame(animationId);
 
+  AudioSystem.engineStop();
+
   if (!won) {
+    AudioSystem.error();
+
     showModal(
       "🚧",
       "МАРШРУТ НЕ СРАБОТАЛ",
@@ -1238,8 +1206,11 @@ function finishGame(won) {
       "ПОПРОБОВАТЬ СНОВА",
       loadLevel
     );
+
     return;
   }
+
+  AudioSystem.success();
 
   if (currentLevel === levels.length - 1) {
     showModal(
@@ -1350,6 +1321,8 @@ canvas.addEventListener("click", event => {
       { x: signX, y: signY }
     ) < 38) {
       switches[sw.id] = !switches[sw.id];
+AudioSystem.init();
+AudioSystem.click();
     }
   });
 
@@ -1357,11 +1330,311 @@ canvas.addEventListener("click", event => {
 });
 
 // =====================================
+// =====================================
+// ЗВУК LITTLE DELIVERY
+// =====================================
+
+const AudioSystem = (() => {
+  let audio = null;
+  let master = null;
+  let musicGain = null;
+  let sfxGain = null;
+
+  let musicTimer = null;
+  let musicStep = 0;
+  let musicEnabled = true;
+  let soundEnabled = true;
+  let engineOsc = null;
+  let engineGain = null;
+
+  const melody = [
+    523.25, 659.25, 783.99, 659.25,
+    587.33, 783.99, 880.00, 783.99,
+    523.25, 587.33, 659.25, 523.25,
+    392.00, 523.25, 659.25, 587.33
+  ];
+
+  const bass = [
+    130.81, 130.81, 164.81, 164.81,
+    146.83, 146.83, 196.00, 196.00,
+    110.00, 110.00, 146.83, 146.83,
+    98.00, 98.00, 130.81, 130.81
+  ];
+
+  function createSoundControls() {
+    if (document.getElementById("sound-controls")) return;
+
+    const controls = document.createElement("div");
+    controls.id = "sound-controls";
+
+    controls.style.cssText = `
+      display:flex;
+      justify-content:center;
+      gap:10px;
+      margin:12px auto;
+      font-family:inherit;
+    `;
+
+    const musicButton = document.createElement("button");
+    musicButton.textContent = "♫ Музыка: ON";
+
+    const soundButton = document.createElement("button");
+    soundButton.textContent = "🔊 Звуки: ON";
+
+    [musicButton, soundButton].forEach(button => {
+      button.style.cssText = `
+        border:2px solid #d8d0bc;
+        background:#fffdf5;
+        color:#59634b;
+        border-radius:12px;
+        padding:9px 14px;
+        cursor:pointer;
+        font-family:inherit;
+        font-weight:bold;
+      `;
+    });
+
+    musicButton.onclick = () => {
+      const enabled = toggleMusic();
+      musicButton.textContent = enabled
+        ? "♫ Музыка: ON"
+        : "♫ Музыка: OFF";
+    };
+
+    soundButton.onclick = () => {
+      const enabled = toggleSound();
+      soundButton.textContent = enabled
+        ? "🔊 Звуки: ON"
+        : "🔇 Звуки: OFF";
+
+      if (!enabled) engineStop();
+    };
+
+    controls.appendChild(musicButton);
+    controls.appendChild(soundButton);
+
+    canvas.parentElement.appendChild(controls);
+  }
+
+  function init() {
+    if (audio) {
+      if (audio.state === "suspended") audio.resume();
+      return;
+    }
+
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+
+    master = audio.createGain();
+    musicGain = audio.createGain();
+    sfxGain = audio.createGain();
+
+    master.gain.value = 0.7;
+    musicGain.gain.value = 0.45;
+    sfxGain.gain.value = 0.8;
+
+    musicGain.connect(master);
+    sfxGain.connect(master);
+    master.connect(audio.destination);
+    createSoundControls();
+    
+
+    if (musicEnabled) startMusic();
+  }
+
+  function tone(freq, duration, type = "sine", volume = 0.15, destination = sfxGain) {
+    if (!audio || !soundEnabled) return;
+
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+
+    osc.type = type;
+    osc.frequency.value = freq;
+
+    gain.gain.setValueAtTime(0.0001, audio.currentTime);
+    gain.gain.linearRampToValueAtTime(volume, audio.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(
+      0.0001,
+      audio.currentTime + duration
+    );
+
+    osc.connect(gain);
+    gain.connect(destination);
+
+    osc.start();
+    osc.stop(audio.currentTime + duration + 0.03);
+  }
+
+  function musicNote(freq, duration = 0.35, volume = 0.08) {
+    if (!audio || !musicEnabled) return;
+
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+
+    osc.type = "triangle";
+    osc.frequency.value = freq;
+
+    gain.gain.setValueAtTime(0.0001, audio.currentTime);
+    gain.gain.linearRampToValueAtTime(volume, audio.currentTime + 0.04);
+    gain.gain.setValueAtTime(volume, audio.currentTime + duration * 0.5);
+    gain.gain.exponentialRampToValueAtTime(
+      0.0001,
+      audio.currentTime + duration
+    );
+
+    osc.connect(gain);
+    gain.connect(musicGain);
+
+    osc.start();
+    osc.stop(audio.currentTime + duration + 0.02);
+  }
+
+  function playMusicStep() {
+    if (!audio || !musicEnabled) return;
+
+    const step = musicStep % melody.length;
+
+    musicNote(melody[step], 0.38, 0.065);
+
+    // Бас через шаг, чтобы музыка не перегружалась
+    if (step % 2 === 0) {
+      musicNote(bass[step], 0.55, 0.035);
+    }
+
+    // Иногда тихий колокольчик
+    if (step === 3 || step === 11) {
+      musicNote(melody[step] * 2, 0.22, 0.025);
+    }
+
+    musicStep++;
+  }
+
+  function startMusic() {
+    if (!audio || !musicEnabled || musicTimer) return;
+
+    musicStep = 0;
+    playMusicStep();
+
+    musicTimer = setInterval(playMusicStep, 420);
+  }
+
+  function stopMusic() {
+    if (musicTimer) {
+      clearInterval(musicTimer);
+      musicTimer = null;
+    }
+  }
+
+  function click() {
+    if (!audio) return;
+
+    tone(750, 0.045, "square", 0.045);
+    tone(480, 0.07, "triangle", 0.035);
+  }
+
+  function startSound() {
+    if (!audio) return;
+
+    tone(330, 0.12, "triangle", 0.09);
+    setTimeout(() => tone(440, 0.18, "triangle", 0.07), 100);
+  }
+
+  function success() {
+    if (!audio) return;
+
+    tone(523.25, 0.18, "triangle", 0.12);
+    setTimeout(() => tone(659.25, 0.18, "triangle", 0.12), 130);
+    setTimeout(() => tone(783.99, 0.3, "triangle", 0.14), 260);
+  }
+
+  function error() {
+    if (!audio) return;
+
+    tone(220, 0.18, "sawtooth", 0.07);
+    setTimeout(() => tone(180, 0.22, "triangle", 0.06), 150);
+  }
+
+  function toggleMusic() {
+    musicEnabled = !musicEnabled;
+
+    if (musicEnabled) {
+      if (!audio) init();
+      startMusic();
+    } else {
+      stopMusic();
+    }
+
+    return musicEnabled;
+  }
+
+  function toggleSound() {
+    soundEnabled = !soundEnabled;
+    return soundEnabled;
+  }
+
+  function engineStart() {
+    if (!audio || !soundEnabled || engineOsc) return;
+
+    engineOsc = audio.createOscillator();
+    engineGain = audio.createGain();
+
+    engineOsc.type = "sawtooth";
+    engineOsc.frequency.value = 65;
+
+    engineGain.gain.value = 0.0001;
+
+    engineOsc.connect(engineGain);
+    engineGain.connect(sfxGain);
+
+    engineGain.gain.linearRampToValueAtTime(
+      0.035,
+      audio.currentTime + 0.4
+    );
+
+    engineOsc.start();
+  }
+
+  function engineStop() {
+    if (!engineOsc) return;
+
+    engineGain.gain.cancelScheduledValues(audio.currentTime);
+    engineGain.gain.setValueAtTime(engineGain.gain.value, audio.currentTime);
+    engineGain.gain.linearRampToValueAtTime(
+      0.0001,
+      audio.currentTime + 0.25
+    );
+
+    const oldOsc = engineOsc;
+
+    setTimeout(() => {
+      try {
+        oldOsc.stop();
+      } catch (e) {}
+    }, 300);
+
+    engineOsc = null;
+    engineGain = null;
+  }
+
+  return {
+    init,
+    click,
+    startSound,
+    success,
+    error,
+    toggleMusic,
+    toggleSound,
+    engineStart,
+    engineStop
+  };
+})();
+
 // СТАРТ
 // =====================================
 
 startButton.addEventListener("click", () => {
   if (running) return;
+
+  AudioSystem.init();
 
   if (finished) {
     loadLevel();
@@ -1373,8 +1646,12 @@ startButton.addEventListener("click", () => {
   } catch (error) {
     console.error(error);
     hint.textContent = "Ошибка соединения дорожек. Проверь консоль.";
+    AudioSystem.error();
     return;
   }
+
+  AudioSystem.startSound();
+  AudioSystem.engineStart();
 
   running = true;
   lastTime = 0;
